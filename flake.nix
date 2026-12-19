@@ -88,7 +88,7 @@
           };
 
           devShells.default = pkgs.mkShell {
-            name = "amphora-macos-dev";
+            name = "coreengine-macos-dev";
             packages = [
               pkgs.meson
               pkgs.ninja
@@ -112,7 +112,7 @@
               export LLVM_MINGW_ROOT="${llvmMingw}"
               export MACOSX_DEPLOYMENT_TARGET="${pins.macos.deploymentTarget}"
               export CCACHE_DIR="/var/cache/ccache/macos/dev"
-              echo "Amphora macOS devShell ready (llvm-mingw ${pins.toolchains.llvmMingwMacos.tag}, ccache=$CCACHE_DIR)"
+              echo "CoreEngine macOS devShell ready (llvm-mingw ${pins.toolchains.llvmMingwMacos.tag}, ccache=$CCACHE_DIR)"
             '';
           };
 
@@ -168,7 +168,7 @@
           };
 
           devShells.default = pkgs.mkShell {
-            name = "amphora-android-dev";
+            name = "coreengine-android-dev";
             packages = [
               pkgs.meson
               pkgs.ninja
@@ -192,7 +192,7 @@
               export LLVM_MINGW_ROOT="${llvmMingw}"
               export TARGET_TRIPLE="${pins.android.targetTriple}"
               export CCACHE_DIR="/var/cache/ccache/android/dev"
-              echo "Amphora Android devShell ready (NDK ${pins.toolchains.androidNdk.version}, llvm-mingw ${pins.toolchains.llvmMingwAndroid.tag})"
+              echo "CoreEngine Android devShell ready (NDK ${pins.toolchains.androidNdk.version}, llvm-mingw ${pins.toolchains.llvmMingwAndroid.tag})"
             '';
           };
 
