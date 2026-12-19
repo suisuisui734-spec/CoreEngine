@@ -33,7 +33,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rsync -a --delete \
+          # No --delete: the source checkout is nested in this workspace.
+          rsync -a \
             --exclude='.git/' \
             --exclude='.github/workflows/sync-upstream.yml' \
             --exclude='README.md' \
