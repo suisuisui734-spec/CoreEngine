@@ -1,0 +1,70 @@
+name: Sync upstream Amphora Engine source
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: coreengine-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout CoreEngine
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Checkout upstream source
+        uses: actions/checkout@v4
+        with:
+          repository: amphora-build/amphora-engine
+          ref: main
+          path: .upstream
+          fetch-depth: 1
+
+      - name: Copy source without importing upstream Git history
+        shell: bash
+        run: |
+          set -euo pipefail
+          rsync -a --delete \
+            --exclude='.git/' \
+            --exclude='.github/workflows/sync-upstream.yml' \
+            --exclude='README.md' \
+            .upstream/ ./
+          rm -rf .upstream
+          cat > README.md <<'EOF'
+          # CoreEngine
+
+          Independent Android runtime build project based on the upstream Amphora Engine source.
+
+          ## Scope
+
+          CoreEngine focuses on Android ARM64/Bionic. The source snapshot retains upstream Nix build definitions, pinned dependencies, patches, scripts, and CI tooling. Mali compatibility must be validated on real Mali devices before being described as supported.
+
+          ## Upstream and license
+
+          Source derived from [amphora-build/amphora-engine](https://github.com/amphora-build/amphora-engine), licensed under Apache-2.0. The upstream LICENSE and applicable notices are retained. CoreEngine is an independent copy, not a GitHub fork and is not affiliated with the Amphora maintainers. Upstream Git history is not imported.
+
+          ## Target
+
+          - Android ARM64 / Bionic
+          - Nix Flake runtime build
+          - Wine / FEX / DXVK / vkd3d-proton
+          - Non-Adreno graphics path; Mali-G57 validation remains outstanding
+
+          No runtime artifact is claimed to be built or tested yet.
+          EOF
+          git add -A
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Import Amphora Engine source snapshot'
+            git push origin HEAD:main
+          else
+            echo 'Source is already synchronized.'
+          fi
