@@ -57,6 +57,7 @@ jobs:
           # Keep the CoreEngine-owned sync workflow and README; replace the rest
           # with the upstream source snapshot.
           rsync -a --delete \
+            --exclude='.git/' \
             --exclude='.github/workflows/' \
             --exclude='README.md' \
             "$staging_dir/" ./
