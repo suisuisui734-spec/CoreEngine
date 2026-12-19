@@ -1,0 +1,63 @@
+name: Build CoreEngine Android runtime
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-android.yml"
+      - "flake.nix"
+      - "flake.lock"
+      - "pins.json"
+      - "nix/android/**"
+      - "nix/common/**"
+      - "nix/lib/android.nix"
+      - "nix/lib/ccache.nix"
+      - "nix/lib/path.nix"
+      - "nix/sources.nix"
+      - "nix/toolchains/**"
+      - "patches/android/**"
+      - "patches/common/**"
+      - "scripts/**"
+      - "ci/nix/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coreengine-android-runtime-main
+  cancel-in-progress: false
+
+jobs:
+  build-android-arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: Checkout CoreEngine
+        uses: actions/checkout@v4
+
+      - name: Install and configure Nix
+        run: bash ci/nix/setup-host.sh
+
+      - name: Restore Android compiler cache
+        uses: actions/cache@v4
+        with:
+          path: /var/cache/ccache/android
+          key: coreengine-android-ccache-${{ hashFiles('pins.json', 'scripts/wine.sh', 'nix/android/components.nix') }}
+          restore-keys: |
+            coreengine-android-ccache-
+
+      - name: Build Android ARM64 runtime
+        run: |
+          set -euo pipefail
+          nix build .#android-runtime --print-build-logs
+          test -s result/artifacts/runtime.env
+          cat result/artifacts/runtime.env >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload runtime archive and manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: coreengine-android-arm64-runtime
+          path: result/artifacts/*
+          if-no-files-found: error
+          retention-days: 14
