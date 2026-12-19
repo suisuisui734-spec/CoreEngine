@@ -1,0 +1,312 @@
+# Build the Amphora Android ARM64EC/Bionic runtime via Nix and, on main, publish
+# it as an immutable GitHub Release (and optionally bump amphora-build/amphora's
+# recipe.json). macOS builds live in `.github/workflows/macos.yml` so the two
+# platforms never trigger or block each other.
+#
+# Security & cost routing:
+#   - Untrusted external fork pull_request / schedule runs NEVER touch paid Blacksmith runners.
+#   - Main pushes, same-repo PRs, and manual workflow_dispatch runs probe exact Nix
+#     cache misses via `nix build .#android-runtime --dry-run` against R2 and only
+#     route to Blacksmith (`blacksmith-8vcpu-ubuntu-2404` by default) when heavy
+#     derivations actually miss cache (or `[blacksmith]` / explicit `runner` input).
+#   - Release publishing, `open-recipe-pr.py`, and R2 cache pruning remain strictly
+#     locked to `refs/heads/main`.
+name: build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "flake.nix"
+      - "flake.lock"
+      - "pins.json"
+      - "nix/android/**"
+      - "nix/common/**"
+      - "nix/lib/android.nix"
+      - "nix/lib/ccache.nix"
+      - "nix/lib/path.nix"
+      - "nix/sources.nix"
+      - "nix/toolchains/**"
+      - "patches/android/**"
+      - "patches/common/**"
+      - "!patches/android/mesa-lavapipe/**"
+      - "scripts/**"
+      - "!scripts/lavapipe.sh"
+      - "!scripts/llvm.sh"
+      - "ci/nix/**"
+      - ".github/workflows/build.yml"
+  pull_request:
+    paths:
+      - "flake.nix"
+      - "flake.lock"
+      - "pins.json"
+      - "nix/android/**"
+      - "nix/common/**"
+      - "nix/lib/android.nix"
+      - "nix/lib/ccache.nix"
+      - "nix/lib/path.nix"
+      - "nix/sources.nix"
+      - "nix/toolchains/**"
+      - "patches/android/**"
+      - "patches/common/**"
+      - "!patches/android/mesa-lavapipe/**"
+      - "scripts/**"
+      - "!scripts/lavapipe.sh"
+      - "!scripts/llvm.sh"
+      - "ci/nix/**"
+      - ".github/workflows/build.yml"
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Android runner selection (auto routes uncached heavy builds to Blacksmith 8vCPU)
+        type: choice
+        options:
+          - auto
+          - ubuntu-24.04
+          - blacksmith-8vcpu-ubuntu-2404
+          - blacksmith-16vcpu-ubuntu-2404
+          - blacksmith-32vcpu-ubuntu-2404
+        default: auto
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-android-nix-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  R2_BUCKET: amphora-nix-cache
+  HEAVY_RUNNER: blacksmith-8vcpu-ubuntu-2404
+
+jobs:
+  plan:
+    if: >-
+      github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      runs-on: ${{ steps.probe.outputs.runs-on || steps.gate.outputs.runs-on || '"ubuntu-24.04"' }}
+      use-heavy: ${{ steps.probe.outputs.use-heavy || steps.gate.outputs.use-heavy || 'false' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check trust boundary and runner override
+        id: gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GH_REPO: ${{ github.repository }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name || '' }}
+          RUNNER_INPUT: ${{ inputs.runner || 'auto' }}
+          COMMIT_MSG: ${{ github.event.head_commit.message || '' }}
+        run: bash ci/nix/plan-runner.sh gate
+
+      - name: Install Determinate Nix for dry-run cache probe
+        if: steps.gate.outputs.need-probe == 'true'
+        run: bash ci/nix/setup-host.sh
+
+      - name: Configure R2 substituter for dry-run cache probe
+        if: steps.gate.outputs.need-probe == 'true'
+        env:
+          R2_PUBLIC_URL: ${{ vars.R2_PUBLIC_URL }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "${R2_PUBLIC_URL:-}" ]; then
+            echo "NIX_EXTRA_SUBSTITUTER=${R2_PUBLIC_URL%/}" >> "$GITHUB_ENV"
+          elif [ -n "${R2_ENDPOINT:-}" ] && [ -n "${AWS_ACCESS_KEY_ID:-}" ] && [ -n "${AWS_SECRET_ACCESS_KEY:-}" ]; then
+            sudo mkdir -p /root/.aws
+            umask 077
+            printf '[default]\naws_access_key_id = %s\naws_secret_access_key = %s\nregion = auto\n' \
+              "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" | sudo tee /root/.aws/credentials >/dev/null
+            sudo chmod 600 /root/.aws/credentials
+            touch "$RUNNER_TEMP/nix-daemon-aws-creds"
+            echo "NIX_EXTRA_SUBSTITUTER=s3://${R2_BUCKET}?endpoint=${R2_ENDPOINT}&region=auto" >> "$GITHUB_ENV"
+          fi
+
+      - name: Probe exact Nix cache misses for android-runtime
+        id: probe
+        if: steps.gate.outputs.need-probe == 'true'
+        run: bash ci/nix/plan-runner.sh probe .#android-runtime
+
+      - name: Cleanup ephemeral nix-daemon R2 credentials
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/nix-daemon-aws-creds" ]; then
+            sudo rm -f /root/.aws/credentials
+            rm -f "$RUNNER_TEMP/nix-daemon-aws-creds"
+          fi
+
+  android-arm64:
+    needs: plan
+    permissions:
+      contents: write
+    if: ${{ !cancelled() && (needs.plan.result == 'success' || needs.plan.result == 'skipped') }}
+    runs-on: ${{ needs.plan.result == 'success' && fromJSON(needs.plan.outputs.runs-on) || 'ubuntu-24.04' }}
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Ensure Determinate Nix + ccache
+        run: bash ci/nix/setup-host.sh
+
+      - name: Restore Android ccache
+        uses: actions/cache@v6
+        with:
+          path: /var/cache/ccache/android
+          key: ccache-android-arm64-${{ hashFiles('pins.json', 'scripts/wine.sh', 'nix/android/components.nix') }}
+          restore-keys: ccache-android-arm64-
+
+      - name: Ensure Android ccache writable by nixbld
+        run: sudo chmod -R 2777 /var/cache/ccache/android
+
+      # Multi-user nix-daemon runs as root and cannot see step-level AWS env vars.
+      # Prefer a public read-only HTTPS R2 URL (vars.R2_PUBLIC_URL, cryptographically
+      # verified via extra-trusted-public-keys in flake.nix). When unset, provision
+      # ephemeral /root/.aws/credentials for private s3:// reads and remove it in
+      # the always() cleanup step below.
+      - name: Configure R2 substituter for nix-daemon
+        env:
+          R2_PUBLIC_URL: ${{ vars.R2_PUBLIC_URL }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "${R2_PUBLIC_URL:-}" ]; then
+            echo "NIX_EXTRA_SUBSTITUTER=${R2_PUBLIC_URL%/}" >> "$GITHUB_ENV"
+            echo "Using public HTTPS R2 substituter (${R2_PUBLIC_URL%/})."
+          elif [ -n "${R2_ENDPOINT:-}" ] && [ -n "${AWS_ACCESS_KEY_ID:-}" ] && [ -n "${AWS_SECRET_ACCESS_KEY:-}" ]; then
+            sudo mkdir -p /root/.aws
+            umask 077
+            printf '[default]\naws_access_key_id = %s\naws_secret_access_key = %s\nregion = auto\n' \
+              "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" | sudo tee /root/.aws/credentials >/dev/null
+            sudo chmod 600 /root/.aws/credentials
+            touch "$RUNNER_TEMP/nix-daemon-aws-creds"
+            echo "NIX_EXTRA_SUBSTITUTER=s3://${R2_BUCKET}?endpoint=${R2_ENDPOINT}&region=auto" >> "$GITHUB_ENV"
+            echo "Provisioned ephemeral /root/.aws/credentials for private R2 s3:// substituter."
+          else
+            echo "R2 substituter not configured; building without R2 binary cache."
+          fi
+
+      - name: Build Android ARM64 runtime
+        run: |
+          set -euo pipefail
+          NIX_ARGS=(build .#android-runtime --print-build-logs)
+          if [ -n "${NIX_EXTRA_SUBSTITUTER:-}" ]; then
+            NIX_ARGS+=(--option extra-substituters "$NIX_EXTRA_SUBSTITUTER")
+          fi
+          nix "${NIX_ARGS[@]}"
+          cat result/artifacts/runtime.env >> "$GITHUB_ENV"
+          cat result/artifacts/runtime.env >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Push Android closure to R2 (prune on main only)
+        if: >-
+          github.event_name != 'schedule' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          NIX_CACHE_SIGNING_KEY: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
+          IS_MAIN: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NIX_CACHE_SIGNING_KEY:-}" ] || [ -z "${R2_ENDPOINT:-}" ] || [ -z "${AWS_ACCESS_KEY_ID:-}" ]; then
+            echo "::notice::R2 cache secrets are not configured; skipping binary cache push."
+            exit 0
+          fi
+          KEY_FILE="$RUNNER_TEMP/nix-cache-key.pem"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          printf '%s\n' "$NIX_CACHE_SIGNING_KEY" > "$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+          # Push all heavy component outputs (android-runtime has zero /nix/store
+          # refs by design, so pushing only ./result would skip component cache).
+          NIX_OUT_ARGS=(build --no-link --print-out-paths)
+          if [ -n "${NIX_EXTRA_SUBSTITUTER:-}" ]; then
+            NIX_OUT_ARGS+=(--option extra-substituters "$NIX_EXTRA_SUBSTITUTER")
+          fi
+          CACHE_PATHS=()
+          while IFS= read -r p; do [ -n "$p" ] && CACHE_PATHS+=("$p"); done < <(
+            nix "${NIX_OUT_ARGS[@]}" \
+              .#android-runtime .#android-wine .#android-fex .#android-turnip \
+              .#android-wrapper .#android-mesa-wgl .#android-fossilize \
+              .#android-sysroot .#dxvk .#vkd3d-proton .#fonts
+          )
+          PUSH_ARGS=()
+          if [ "$IS_MAIN" != "true" ]; then
+            PUSH_ARGS+=(--no-prune)
+          fi
+          if command -v aws >/dev/null 2>&1; then
+            NIX_CACHE_SIGNING_KEY_FILE="$KEY_FILE" bash ci/nix/push-cache.sh "${PUSH_ARGS[@]}" android-arm64 "${CACHE_PATHS[@]}"
+          else
+            NIX_CACHE_SIGNING_KEY_FILE="$KEY_FILE" nix shell nixpkgs#awscli2 -c bash ci/nix/push-cache.sh "${PUSH_ARGS[@]}" android-arm64 "${CACHE_PATHS[@]}"
+          fi
+
+      - name: Cleanup ephemeral nix-daemon R2 credentials
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/nix-daemon-aws-creds" ]; then
+            sudo rm -f /root/.aws/credentials
+            rm -f "$RUNNER_TEMP/nix-daemon-aws-creds"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.RUNTIME_NAME }}
+          path: result/artifacts/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish Release
+        id: publish
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event_name != 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          notes="Wine ${WINE_VERSION}, amphora-build/proton-wine@${WINE_COMMIT}
+          ${FEX_VERSION}, DXVK ${DXVK_VERSION}, vkd3d-proton ${VKD3D_VERSION}, Mesa ${MESA_VERSION} (Turnip + Vulkan Wrapper)
+          Built from ${GITHUB_SHA} via Nix. sha256 ${RUNTIME_SHA256}, ${RUNTIME_FILES} files, ${RUNTIME_BYTES} bytes unpacked."
+          files=(result/artifacts/*)
+          if gh release view "$RUNTIME_NAME" >/dev/null 2>&1; then
+            tmp="$(mktemp -d)"
+            trap 'rm -rf "$tmp"' EXIT
+            existing_sha=""
+            if gh release download "$RUNTIME_NAME" --pattern runtime.env --dir "$tmp" >/dev/null 2>&1; then
+              existing_sha="$(sed -n 's/^RUNTIME_SHA256=//p' "$tmp/runtime.env" | head -n 1)"
+            fi
+            if [ -n "$existing_sha" ] && [ "$existing_sha" = "$RUNTIME_SHA256" ]; then
+              echo "Release $RUNTIME_NAME already published with matching sha256 ($RUNTIME_SHA256); skipping upload."
+            else
+              echo "::error::Release $RUNTIME_NAME already exists with sha256 '${existing_sha:-unknown}', refusing to overwrite with '$RUNTIME_SHA256'." >&2
+              exit 1
+            fi
+          else
+            gh release create "$RUNTIME_NAME" --target "$GITHUB_SHA" --title "$RUNTIME_NAME" \
+              --notes "$notes" "${files[@]}"
+          fi
+
+      - name: Push recipe.json bump to amphora main
+        if: >-
+          github.ref == 'refs/heads/main' &&
+          github.event_name != 'pull_request' &&
+          github.event_name != 'schedule' &&
+          steps.publish.outcome == 'success'
+        env:
+          AMPHORA_PR_TOKEN: ${{ secrets.AMPHORA_PR_TOKEN }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          if [ -z "${AMPHORA_PR_TOKEN:-}" ]; then
+            echo "::notice::AMPHORA_PR_TOKEN is not configured; skipping automatic recipe update in amphora-build/amphora."
+            exit 0
+          fi
+          python3 ci/open-recipe-pr.py --runtime-env result/artifacts/runtime.env
