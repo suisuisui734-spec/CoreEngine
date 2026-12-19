@@ -1,5 +1,6 @@
 {
-  description = "Amphora multi-platform Windows game runtime engine (Apple Silicon macOS + Android ARM64)";
+  # CoreEngine-maintained build metadata; this file was originally derived from Amphora Engine.
+  description = "CoreEngine multi-platform Windows game runtime (Apple Silicon macOS + Android ARM64)";
 
   nixConfig = {
     extra-trusted-public-keys = [
