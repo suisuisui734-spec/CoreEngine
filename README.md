@@ -1,22 +1,44 @@
 # CoreEngine
 
-Independent source copy based on [amphora-build/amphora-engine](https://github.com/amphora-build/amphora-engine).
+**CoreEngine is an independently maintained Android ARM64 Windows-game runtime project by [suisuisui734-spec](https://github.com/suisuisui734-spec).**
 
-## Scope
+This repository is maintained as its own project. It is not a GitHub fork, does not import Amphora's Git history, and no longer automatically synchronizes files from the upstream repository.
 
-CoreEngine currently preserves the upstream Android ARM64/Bionic Nix build definitions, pinned dependencies, patches, scripts, and license notices. It is a source snapshot, not a completed or tested runtime binary.
+## Project scope
 
-Original upstream GitHub Actions workflow files are retained as inactive reference files under `upstream-ci/workflows/`. They are not installed as active workflows because CoreEngine uses its own repository automation.
+CoreEngine is developing an Android ARM64 / Bionic runtime using a Nix-based build system. The current source tree contains runtime build definitions and components for:
 
-## Upstream and license
+- Wine and FEX
+- DXVK and vkd3d-proton
+- Android graphics/runtime support components
+- Pinned dependencies, patches, and build scripts
 
-The upstream project is licensed under Apache-2.0. Its LICENSE and applicable notices are retained. CoreEngine is an independent copy, not a GitHub fork, and is not affiliated with the Amphora maintainers. Upstream Git history is not imported.
+The current implementation is a source-derived starting point under active independent maintenance. A successful CI build confirms that the configured build target completed; it does **not** by itself prove that every Windows game works or that Mali-G57 compatibility has been validated on a physical device.
 
-## Target and validation
+## Build
 
-- Android ARM64 / Bionic
-- Nix Flake runtime build
-- Wine / FEX / DXVK / vkd3d-proton
-- Mali/non-Adreno support is not yet validated on a physical Mali-G57 device
+On x86_64 Linux with Nix flakes enabled:
 
-No APK or runtime artifact is claimed to be built or tested yet.
+```sh
+nix build .#android-runtime --print-build-logs
+```
+
+The GitHub Actions workflow in `.github/workflows/build-android.yml` builds the Android ARM64 runtime and publishes a workflow artifact.
+
+## Ownership and third-party licensing
+
+The CoreEngine repository identity, project direction, independent maintenance, and original contributions are managed by suisuisui-spec.
+
+Parts of the current source tree were copied from [amphora-build/amphora-engine](https://github.com/amphora-build/amphora-engine). Those upstream-derived portions remain subject to their applicable upstream licenses and notices, including Apache-2.0. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+CoreEngine does not claim ownership of third-party code, trademarks, or other upstream intellectual property. New CoreEngine-authored contributions will be identified separately as they are developed. No separate license is declared here for those future original contributions.
+
+## Current validation
+
+- [x] Independent GitHub repository (not a fork)
+- [x] Independent Android ARM64 build workflow
+- [x] Upstream auto-sync disabled
+- [x] Existing Apache-2.0 license retained
+- [ ] Mali-G57 physical-device validation
+- [ ] Runtime/game compatibility testing across target titles
+- [ ] Stable versioned release process
