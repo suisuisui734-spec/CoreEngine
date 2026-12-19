@@ -29,39 +29,81 @@ jobs:
           path: .upstream
           fetch-depth: 1
 
-      - name: Copy source without importing upstream Git history
+      - name: Stage upstream source and preserve workflow references
         shell: bash
         run: |
           set -euo pipefail
-          # No --delete: the source checkout is nested in this workspace.
+
+          staging_dir="$RUNNER_TEMP/coreengine-upstream"
+          reference_dir="$RUNNER_TEMP/coreengine-upstream-reference"
+          rm -rf "$staging_dir" "$reference_dir"
+          mkdir -p "$staging_dir" "$reference_dir/upstream-ci"
+
+          # GitHub blocks GITHUB_TOKEN pushes that add files under .github/workflows.
+          # Preserve those upstream workflow files as inert references instead.
+          if [ -d .upstream/.github/workflows ]; then
+            cp -a .upstream/.github/workflows "$reference_dir/upstream-ci/"
+          fi
+
+          # Stage the repository outside the workspace before syncing, so rsync
+          # can safely delete stale destination files without deleting its source.
           rsync -a \
             --exclude='.git/' \
-            --exclude='.github/workflows/sync-upstream.yml' \
-            --exclude='README.md' \
-            .upstream/ ./
+            --exclude='.github/workflows/' \
+            .upstream/ "$staging_dir/"
+
           rm -rf .upstream
+
+          # Keep the CoreEngine-owned sync workflow and README; replace the rest
+          # with the upstream source snapshot.
+          rsync -a --delete \
+            --exclude='.github/workflows/' \
+            --exclude='README.md' \
+            "$staging_dir/" ./
+
+          # Keep upstream CI definitions available for inspection, but inactive.
+          rm -rf upstream-ci
+          if [ -d "$reference_dir/upstream-ci/workflows" ]; then
+            cp -a "$reference_dir/upstream-ci" ./
+          fi
+
+          # Fail early if the source snapshot is incomplete.
+          test -s flake.nix
+          test -s flake.lock
+          test -s LICENSE
+          test -s pins.json
+          test ! -e .upstream
+          test -s upstream-ci/workflows/build.yml
+
           cat > README.md <<'EOF'
           # CoreEngine
 
-          Independent Android runtime build project based on the upstream Amphora Engine source.
+          Independent source copy based on [amphora-build/amphora-engine](https://github.com/amphora-build/amphora-engine).
 
           ## Scope
 
-          CoreEngine focuses on Android ARM64/Bionic. The source snapshot retains upstream Nix build definitions, pinned dependencies, patches, scripts, and CI tooling. Mali compatibility must be validated on real Mali devices before being described as supported.
+          CoreEngine currently preserves the upstream Android ARM64/Bionic Nix build definitions, pinned dependencies, patches, scripts, and license notices. It is a source snapshot, not a completed or tested runtime binary.
+
+          Original upstream GitHub Actions workflow files are retained as inactive reference files under `upstream-ci/workflows/`. They are not installed as active workflows because CoreEngine uses its own repository automation.
 
           ## Upstream and license
 
-          Source derived from [amphora-build/amphora-engine](https://github.com/amphora-build/amphora-engine), licensed under Apache-2.0. The upstream LICENSE and applicable notices are retained. CoreEngine is an independent copy, not a GitHub fork and is not affiliated with the Amphora maintainers. Upstream Git history is not imported.
+          The upstream project is licensed under Apache-2.0. Its LICENSE and applicable notices are retained. CoreEngine is an independent copy, not a GitHub fork, and is not affiliated with the Amphora maintainers. Upstream Git history is not imported.
 
-          ## Target
+          ## Target and validation
 
           - Android ARM64 / Bionic
           - Nix Flake runtime build
           - Wine / FEX / DXVK / vkd3d-proton
-          - Non-Adreno graphics path; Mali-G57 validation remains outstanding
+          - Mali/non-Adreno support is not yet validated on a physical Mali-G57 device
 
-          No runtime artifact is claimed to be built or tested yet.
+          No APK or runtime artifact is claimed to be built or tested yet.
           EOF
+
+      - name: Commit source snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
           git add -A
           if ! git diff --cached --quiet; then
             git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Import Amphora Engine source snapshot'
