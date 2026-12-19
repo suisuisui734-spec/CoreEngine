@@ -1,0 +1,76 @@
+name: Publish CoreEngine Android runtime
+
+on:
+  workflow_run:
+    workflows: ["Build CoreEngine Android runtime"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful CoreEngine Android build run ID
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: coreengine-runtime-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Select source build run
+        id: source
+        env:
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+          EVENT_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          run_id="${INPUT_RUN_ID:-$EVENT_RUN_ID}"
+          [[ "$run_id" =~ ^[0-9]+$ ]]
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+
+      - name: Download CoreEngine build artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ steps.source.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name coreengine-android-arm64-runtime --dir dist
+          find dist -maxdepth 1 -type f -printf '%f %s bytes\\n'
+          archive="$(find dist -maxdepth 1 -type f -name '*.tar.xz' -print -quit)"
+          test -n "$archive"
+          test -s "$archive"
+          mv "$archive" dist/coreengine-runtime.tar.xz
+          sha256sum dist/coreengine-runtime.tar.xz > dist/coreengine-runtime.tar.xz.sha256
+          test -s dist/runtime.env
+
+      - name: Publish rolling prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view runtime-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload runtime-latest dist/coreengine-runtime.tar.xz \
+              dist/coreengine-runtime.tar.xz.sha256 dist/runtime.env \
+              --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit runtime-latest --repo "$GITHUB_REPOSITORY" \
+              --title "CoreEngine Android ARM64 Runtime (CI)" \
+              --notes "Rolling prerelease generated from a successful main-branch Android ARM64 runtime build. Not yet validated on every physical GPU/device."
+          else
+            gh release create runtime-latest dist/coreengine-runtime.tar.xz \
+              dist/coreengine-runtime.tar.xz.sha256 dist/runtime.env \
+              --repo "$GITHUB_REPOSITORY" --title "CoreEngine Android ARM64 Runtime (CI)" \
+              --prerelease \
+              --notes "Rolling prerelease generated from a successful main-branch Android ARM64 runtime build. Not yet validated on every physical GPU/device."
+          fi
